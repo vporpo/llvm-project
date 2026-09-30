@@ -3634,9 +3634,20 @@ bool SIInsertWaitcnts::run() {
     MachineBasicBlock::iterator I =
         skipMetaInstructionsForward(EntryBB.begin(), EntryBB.end());
 
+    // Returns true if the instr at \p It is already a wait 0 with \p Opcode.
+    auto AlreadyHasWait0 = [&](MachineBasicBlock::iterator It,
+                               unsigned Opcode) -> bool {
+      if (It == EntryBB.end())
+        return false;
+      if (It->getOpcode() != Opcode)
+        return false;
+      return It->getOperand(0).isImm() && It->getOperand(0).getImm() == 0;
+    };
+
     if (ST.hasExtendedWaitCounts()) {
-      BuildMI(EntryBB, I, DebugLoc(), TII.get(AMDGPU::S_WAIT_LOADCNT_DSCNT))
-          .addImm(0);
+      if (!AlreadyHasWait0(I, AMDGPU::S_WAIT_LOADCNT_DSCNT))
+        BuildMI(EntryBB, I, DebugLoc(), TII.get(AMDGPU::S_WAIT_LOADCNT_DSCNT))
+            .addImm(0);
       for (auto CT : inst_counter_types(AMDGPU::NUM_EXTENDED_INST_CNTS)) {
         if (CT == AMDGPU::LOAD_CNT || CT == AMDGPU::DS_CNT ||
             CT == AMDGPU::STORE_CNT || CT == AMDGPU::X_CNT ||
@@ -3651,18 +3662,20 @@ bool SIInsertWaitcnts::run() {
         if (!ST.hasAnyBVHInsts() && CT == AMDGPU::BVH_CNT)
           continue;
 
-        BuildMI(EntryBB, I, DebugLoc(),
-                TII.get(instrsForExtendedCounterTypes[CT]))
-            .addImm(0);
+        unsigned WaitOpc = instrsForExtendedCounterTypes[CT];
+        if (!AlreadyHasWait0(I, WaitOpc))
+          BuildMI(EntryBB, I, DebugLoc(), TII.get(WaitOpc)).addImm(0);
       }
       if (IsExpertMode) {
         unsigned Enc = AMDGPU::DepCtr::encodeFieldVaVdst(0, ST);
         Enc = AMDGPU::DepCtr::encodeFieldVmVsrc(Enc, 0);
-        BuildMI(EntryBB, I, DebugLoc(), TII.get(AMDGPU::S_WAITCNT_DEPCTR))
-            .addImm(Enc);
+        if (!AlreadyHasWait0(I, AMDGPU::S_WAITCNT_DEPCTR))
+          BuildMI(EntryBB, I, DebugLoc(), TII.get(AMDGPU::S_WAITCNT_DEPCTR))
+              .addImm(Enc);
       }
     } else {
-      BuildMI(EntryBB, I, DebugLoc(), TII.get(AMDGPU::S_WAITCNT)).addImm(0);
+      if (!AlreadyHasWait0(I, AMDGPU::S_WAITCNT))
+        BuildMI(EntryBB, I, DebugLoc(), TII.get(AMDGPU::S_WAITCNT)).addImm(0);
     }
 
     auto NonKernelInitialState = std::make_unique<WaitcntBrackets>(this);
