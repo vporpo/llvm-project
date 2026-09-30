@@ -87,6 +87,7 @@ public:
   uint32_t getNumNamedBarriers() const { return NumNamedBarriers; }
 
   bool isEntryFunction() const { return IsEntryFunction; }
+  void setIsEntryFunction(bool Val) { IsEntryFunction = Val; }
 
   bool isModuleEntryFunction() const { return IsModuleEntryFunction; }
 

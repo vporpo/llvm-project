@@ -1,0 +1,94 @@
+# RUN: amdgpu-asm-to-mir-lift -mtriple=amdgcn -mcpu=gfx906 %s 2>&1 | FileCheck %s
+# RUN: amdgpu-asm-to-mir-lift -mtriple=amdgcn -mcpu=gfx906 -asm-to-mir-lift-force-no-alias %s 2>&1 | FileCheck %s --check-prefix=NOALIAS
+#
+# Verify that MemOperandSynthesizerPass attaches MachineMemOperands to memory
+# instructions that lack them, using opcode class to determine address space.
+# - MUBUF loads/stores   -> addrspace 1 (global)
+# - DS reads/writes      -> addrspace 3 (local)
+# - Plain FLAT           -> addrspace 0 (flat, printed without annotation)
+# - FLAT global          -> addrspace 1 (global)
+# - FLAT scratch         -> addrspace 5 (private)
+#
+# GLC reconstruction: the compiler sets GLC=1 only for volatile or atomic
+# accesses. MemOperandSynthesizerPass reconstructs MOVolatile from the GLC bit
+# for MUBUF/MTBUF and FLATGlobal instructions. Plain FLAT with GLC=1 is NOT
+# marked volatile because on GFX8 with +flat-for-global the backend sets GLC=1
+# as a cache policy rather than to indicate volatile semantics.
+#
+# With -force-no-alias each instruction gets a unique IR GlobalVariable (@N)
+# so BasicAA considers every pair of accesses as NoAlias.
+# This test uses MIR input so instructions explicitly have no MachineMemOperands.
+
+--- |
+  target triple = "amdgcn--"
+  define void @foo() { ret void }
+...
+---
+name: foo
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; MUBUF load/store -> addrspace 1 (global)
+    $vgpr0 = BUFFER_LOAD_DWORD_OFFSET $sgpr0_sgpr1_sgpr2_sgpr3, $sgpr32, 0, 0, 0, implicit $exec
+    BUFFER_STORE_DWORD_OFFSET $vgpr0, $sgpr0_sgpr1_sgpr2_sgpr3, $sgpr32, 0, 0, 0, implicit $exec
+    ; DS read/write -> addrspace 3 (local)
+    $vgpr0 = DS_READ_B32 $vgpr1, 0, 0, implicit $m0, implicit $exec
+    DS_WRITE_B32 $vgpr1, $vgpr0, 0, 0, implicit $m0, implicit $exec
+    ; Plain FLAT -> addrspace 0 (flat, printed without annotation)
+    $vgpr0 = FLAT_LOAD_DWORD $vgpr2_vgpr3, 0, 0, implicit $exec, implicit $flat_scr
+    FLAT_STORE_DWORD $vgpr2_vgpr3, $vgpr0, 0, 0, implicit $exec, implicit $flat_scr
+    ; FLAT global -> addrspace 1 (global)
+    $vgpr0 = GLOBAL_LOAD_DWORD $vgpr2_vgpr3, 0, 0, implicit $exec
+    GLOBAL_STORE_DWORD $vgpr2_vgpr3, $vgpr0, 0, 0, implicit $exec
+    ; FLAT scratch -> addrspace 5 (private)
+    $vgpr0 = SCRATCH_LOAD_DWORD_SADDR $sgpr32, 0, 0, implicit $exec, implicit $flat_scr
+    SCRATCH_STORE_DWORD_SADDR $vgpr0, $sgpr32, 0, 0, implicit $exec, implicit $flat_scr
+    ; GLC reconstruction: MUBUF with GLC=1 (cpol=1) -> volatile load
+    $vgpr0 = BUFFER_LOAD_DWORD_OFFSET $sgpr0_sgpr1_sgpr2_sgpr3, $sgpr32, 0, 1, 0, implicit $exec
+    ; MUBUF without GLC (cpol=0) -> non-volatile load
+    $vgpr0 = BUFFER_LOAD_DWORD_OFFSET $sgpr0_sgpr1_sgpr2_sgpr3, $sgpr32, 0, 0, 0, implicit $exec
+    ; FLATGlobal with GLC=1 -> volatile load
+    $vgpr0 = GLOBAL_LOAD_DWORD $vgpr2_vgpr3, 0, 1, implicit $exec
+    ; FLATGlobal without GLC -> non-volatile load
+    $vgpr0 = GLOBAL_LOAD_DWORD $vgpr2_vgpr3, 0, 0, implicit $exec
+    ; Plain FLAT with GLC=1 -> NOT volatile (GFX8+flat-for-global cache policy)
+    $vgpr0 = FLAT_LOAD_DWORD $vgpr2_vgpr3, 0, 1, implicit $exec, implicit $flat_scr
+    S_ENDPGM 0
+...
+
+# CHECK-LABEL: bb.0:
+# CHECK-NEXT:  $vgpr0 = BUFFER_LOAD_DWORD_OFFSET{{.*}} :: (load syncscope("singlethread") (s32), addrspace 1)
+# CHECK-NEXT:  BUFFER_STORE_DWORD_OFFSET{{.*}} :: (store syncscope("singlethread") (s32), addrspace 1)
+# CHECK-NEXT:  $vgpr0 = DS_READ_B32{{.*}} :: (load syncscope("singlethread") (s32), addrspace 3)
+# CHECK-NEXT:  DS_WRITE_B32{{.*}} :: (store syncscope("singlethread") (s32), addrspace 3)
+# CHECK-NEXT:  $vgpr0 = FLAT_LOAD_DWORD{{.*}} :: (load syncscope("singlethread") (s32))
+# CHECK-NEXT:  FLAT_STORE_DWORD{{.*}} :: (store syncscope("singlethread") (s32))
+# CHECK-NEXT:  $vgpr0 = GLOBAL_LOAD_DWORD{{.*}} :: (load syncscope("singlethread") (s32), addrspace 1)
+# CHECK-NEXT:  GLOBAL_STORE_DWORD{{.*}} :: (store syncscope("singlethread") (s32), addrspace 1)
+# CHECK-NEXT:  $vgpr0 = SCRATCH_LOAD_DWORD{{.*}} :: (load syncscope("singlethread") (s32), addrspace 5)
+# CHECK-NEXT:  SCRATCH_STORE_DWORD{{.*}} :: (store syncscope("singlethread") (s32), addrspace 5)
+# CHECK-NEXT:  $vgpr0 = BUFFER_LOAD_DWORD_OFFSET{{.*}}, 1,{{.*}} :: (volatile load syncscope("singlethread") (s32), addrspace 1)
+# CHECK-NEXT:  $vgpr0 = BUFFER_LOAD_DWORD_OFFSET{{.*}}, 0,{{.*}} :: (load syncscope("singlethread") (s32), addrspace 1)
+# CHECK-NEXT:  $vgpr0 = GLOBAL_LOAD_DWORD{{.*}}, 0, 1,{{.*}} :: (volatile load syncscope("singlethread") (s32), addrspace 1)
+# CHECK-NEXT:  $vgpr0 = GLOBAL_LOAD_DWORD{{.*}}, 0, 0,{{.*}} :: (load syncscope("singlethread") (s32), addrspace 1)
+# CHECK-NEXT:  $vgpr0 = FLAT_LOAD_DWORD{{.*}}, 0, 1,{{.*}} :: (load syncscope("singlethread") (s32))
+# CHECK-NEXT:  S_ENDPGM
+
+# -force-no-alias: each instruction gets a unique GlobalVariable (@0..@9).
+# NOALIAS-LABEL: bb.0:
+# NOALIAS-NEXT:  $vgpr0 = BUFFER_LOAD_DWORD_OFFSET{{.*}} :: (load syncscope("singlethread") (s32) from @0, addrspace 1)
+# NOALIAS-NEXT:  BUFFER_STORE_DWORD_OFFSET{{.*}} :: (store syncscope("singlethread") (s32) into @1, addrspace 1)
+# NOALIAS-NEXT:  $vgpr0 = DS_READ_B32{{.*}} :: (load syncscope("singlethread") (s32) from @2, addrspace 3)
+# NOALIAS-NEXT:  DS_WRITE_B32{{.*}} :: (store syncscope("singlethread") (s32) into @3, addrspace 3)
+# NOALIAS-NEXT:  $vgpr0 = FLAT_LOAD_DWORD{{.*}} :: (load syncscope("singlethread") (s32) from @4)
+# NOALIAS-NEXT:  FLAT_STORE_DWORD{{.*}} :: (store syncscope("singlethread") (s32) into @5)
+# NOALIAS-NEXT:  $vgpr0 = GLOBAL_LOAD_DWORD{{.*}} :: (load syncscope("singlethread") (s32) from @6, addrspace 1)
+# NOALIAS-NEXT:  GLOBAL_STORE_DWORD{{.*}} :: (store syncscope("singlethread") (s32) into @7, addrspace 1)
+# NOALIAS-NEXT:  $vgpr0 = SCRATCH_LOAD_DWORD{{.*}} :: (load syncscope("singlethread") (s32) from @8, addrspace 5)
+# NOALIAS-NEXT:  SCRATCH_STORE_DWORD{{.*}} :: (store syncscope("singlethread") (s32) into @9, addrspace 5)
+# NOALIAS-NEXT:  $vgpr0 = BUFFER_LOAD_DWORD_OFFSET{{.*}} :: (volatile load syncscope("singlethread") (s32) from @10, addrspace 1)
+# NOALIAS-NEXT:  $vgpr0 = BUFFER_LOAD_DWORD_OFFSET{{.*}} :: (load syncscope("singlethread") (s32) from @11, addrspace 1)
+# NOALIAS-NEXT:  $vgpr0 = GLOBAL_LOAD_DWORD{{.*}} :: (volatile load syncscope("singlethread") (s32) from @12, addrspace 1)
+# NOALIAS-NEXT:  $vgpr0 = GLOBAL_LOAD_DWORD{{.*}} :: (load syncscope("singlethread") (s32) from @13, addrspace 1)
+# NOALIAS-NEXT:  $vgpr0 = FLAT_LOAD_DWORD{{.*}} :: (load syncscope("singlethread") (s32) from @14)
+# NOALIAS-NEXT:  S_ENDPGM

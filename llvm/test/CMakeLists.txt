@@ -193,6 +193,10 @@ if (TARGET llvm-calc-occupancy)
   list(APPEND LLVM_TEST_DEPENDS llvm-calc-occupancy)
 endif ()
 
+if (TARGET amdgpu-wait-sanitizer)
+  list(APPEND LLVM_TEST_DEPENDS amdgpu-wait-sanitizer amdgpu-asm-to-mir-lift)
+endif ()
+
 if (TARGET Ciao)
   list(APPEND LLVM_TEST_DEPENDS Ciao)
 endif()

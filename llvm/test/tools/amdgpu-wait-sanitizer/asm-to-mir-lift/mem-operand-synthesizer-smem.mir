@@ -1,0 +1,25 @@
+# RUN: amdgpu-asm-to-mir-lift -mtriple=amdgcn -mcpu=gfx906 %s 2>&1 | FileCheck %s
+#
+# Verify that MemOperandSynthesizerPass assigns addrspace 4 (constant memory)
+# to SMEM (scalar memory) loads. Without this, the legalizer treats them as
+# system-scope SeqCst loads, causing over-conservative ordering behavior and
+# different lgkmcnt placement than the real compilation produces.
+
+--- |
+  target triple = "amdgcn--"
+  define void @foo() { ret void }
+...
+---
+name: foo
+tracksRegLiveness: false
+body: |
+  bb.0:
+    $sgpr0_sgpr1 = S_LOAD_DWORDX2_IMM $sgpr4_sgpr5, 0, 0
+    $sgpr2 = S_LOAD_DWORD_IMM $sgpr4_sgpr5, 4, 0
+    S_ENDPGM 0
+...
+
+# CHECK-LABEL: bb.0:
+# CHECK-NEXT:  $sgpr0_sgpr1 = S_LOAD_DWORDX2_IMM{{.*}} :: (invariant load{{.*}}(s64){{.*}}addrspace 4)
+# CHECK-NEXT:  $sgpr2 = S_LOAD_DWORD_IMM{{.*}} :: (invariant load{{.*}}(s32){{.*}}addrspace 4)
+# CHECK-NEXT:  S_ENDPGM
