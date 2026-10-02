@@ -45,6 +45,12 @@ using HWEvents = AMDGPU::HWEvents;
 
 #define DEBUG_TYPE "si-insert-waitcnts"
 
+static cl::opt<bool>
+    ForceEntryWaits("amdgpu-new-insert-waitcnts-force-waits-at-fn-entry",
+                    cl::desc("Force function entry waits, for "
+                             "wait_sanitizer_tester.sh compatibility"),
+                    cl::init(false), cl::Hidden);
+
 namespace {
 
 template <typename EmitWaitcntFn>
@@ -3623,8 +3629,9 @@ bool SIInsertWaitcnts::run() {
 
   MachineBasicBlock &EntryBB = MF.front();
 
-  if (!MFI->isEntryFunction() &&
-      !MF.getFunction().hasFnAttribute(Attribute::Naked)) {
+  if ((!MFI->isEntryFunction() &&
+       !MF.getFunction().hasFnAttribute(Attribute::Naked)) ||
+      ForceEntryWaits) {
     // Wait for any outstanding memory operations that the input registers may
     // depend on. We can't track them and it's better to do the wait after the
     // costly call sequence.
